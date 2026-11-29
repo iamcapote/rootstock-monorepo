@@ -32,6 +32,9 @@ import { fetchTokenPrices } from './onchain-price-source'
 // PIPS from its own GT pool. Unresolvable tokens stay absent, never guessed.
 import { augmentWithDerivedPrices, mergeSeedPriceTier } from './onchain-derived-prices'
 import { getSeedTokenPrices, type SeedPricesBlock } from '../tokens/seed-token-prices'
+// S136 (2026-11-29): runtime seed source — orchard route proxies the IRIS
+// price plane at runtime; the baked registry block is the flagged fallback.
+import { fetchRuntimeSeedPrices, resolveEffectiveSeedPrices } from './onchain-seed-price-runtime'
 import {
   fetchRuntimeSwapLedger,
   resolveEffectiveLedger,
@@ -107,13 +110,24 @@ async function fetchChainMetrics(
   // source stay ABSENT so the metrics layer reports null, never a guess.
   const allTokens = [...new Set(states.flatMap(s => s.tokens.map(t => t.address)))]
 
-  // Boss cache doctrine (2026-11-17): the baked SEED tier is the third price
-  // source. It fills only gaps the live tiers left absent — a snapshot never
-  // overrides a quote, and the module re-enforces its own age cap.
+  // Boss cache doctrine (2026-11-17 + 2026-11-29): the SEED tier is the third
+  // price source. RUNTIME route is primary (orchard /api/seed-prices proxies
+  // the IRIS 15-min price plane); the baked registry block is the flagged
+  // fallback — a build-time snapshot that is dead 1h after every deploy. The
+  // block still fills only gaps the live tiers left absent — a snapshot never
+  // overrides a quote — and getSeedTokenPrices re-enforces its own age cap
+  // either way.
+  const runtimeSeed = chain === 'BASE' ? await fetchRuntimeSeedPrices() : null
+
+  const effectiveSeed = resolveEffectiveSeedPrices({
+    runtime: runtimeSeed,
+    baked: (bakedRegistryBase as { seedPrices?: SeedPricesBlock }).seedPrices ?? null,
+  })
+
   const seedPrices = getSeedTokenPrices(
     'BASE',
     allTokens.map(address => address.toLowerCase()),
-    (bakedRegistryBase as { seedPrices?: SeedPricesBlock }).seedPrices
+    effectiveSeed.block ?? undefined
   )
 
   const prices = mergeSeedPriceTier({
